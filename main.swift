@@ -414,8 +414,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let s = usage[active]?.session
-        let anyTicket = listAccounts().contains { (usage[$0]?.tickets ?? readTickets()[$0] ?? 0) > 0 }
-        let label = "✳︎ \(active)" + (s.map { " " + fmtPct($0) } ?? "") + (anyTicket ? " 🎟" : "")
+        let label = "✳︎ \(active)" + (s.map { " " + fmtPct($0) } ?? "")
         item.button?.attributedTitle = NSAttributedString(string: label, attributes: [.foregroundColor: color(s)])
     }
 
