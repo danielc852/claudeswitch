@@ -55,7 +55,10 @@ The menu shows each account's plan usage, the same numbers as `/usage` in Claude
      main     18% 2h40m   17% 1d10h   4
      work   100% 10m    17% 6d2h    3
   ✓  side   95% 23m     16% 5d1h    2
+     codex    —           33% 2d23h   – · 3h20m ago
 ```
+
+The `codex` row is [Codex](https://github.com/openai/codex)'s plan usage. Codex writes its rate-limit status into each session log, so the app reads the newest log in `~/.codex/sessions` (or `$CODEX_HOME/sessions`). That needs no login or network request, but the numbers are only as fresh as your last Codex session. `· 3h20m ago` appears once they're over an hour old, and a window whose reset has passed since then shows 0%. The row only appears if Codex is installed. It can't be switched to and is never picked as the freest.
 
 **🎟** is how many limit resets (the free "Reset for free" tickets on claude.ai) each account has left. The server doesn't show these to Claude Code, so you keep the counts in `~/.claude_tickets`, one `<account> <count>` per line:
 

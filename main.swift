@@ -79,6 +79,7 @@ struct Usage {
     var tickets: Int?        // usable limit resets; nil = the server would not say from here
     var ticketEnds: Date?    // earliest expiry among them
     var stale = false        // rate limited (HTTP 429): these are the last good numbers
+    var asOf: Date?          // when these numbers were recorded, if not just now (Codex)
     var session: Double? { limits.first { $0.label == "5h" }?.percent }
     var week: Double? { limits.first { $0.label == "Week" }?.percent }
 }
@@ -139,6 +140,59 @@ func detectTicketUse(prev: [Limit], now new: [Limit], at t: Date = Date()) -> St
     return fell.first { $0 != "5h" && $0 != "Week" } ?? fell.first { $0 == "Week" } ?? fell.first
 }
 
+// MARK: - Codex
+
+// Codex writes the plan's rate-limit status into each session log (a "rate_limits" object), so the
+// newest log gives the latest numbers without any login or network request. They are only as fresh
+// as the last Codex session.
+let codexKey = "codex"
+let codexSessions = (ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+    ?? home.appendingPathComponent(".codex")).appendingPathComponent("sessions")
+
+func findKey(_ key: String, in o: Any) -> Any? {
+    if let d = o as? [String: Any] {
+        if let v = d[key] { return v }
+        for v in d.values { if let r = findKey(key, in: v) { return r } }
+    } else if let a = o as? [Any] {
+        for v in a { if let r = findKey(key, in: v) { return r } }
+    }
+    return nil
+}
+
+func readCodex() -> Usage? {
+    let keys: [URLResourceKey] = [.contentModificationDateKey]
+    guard let e = FileManager.default.enumerator(at: codexSessions, includingPropertiesForKeys: keys,
+                                                  options: [.skipsHiddenFiles]) else { return nil }
+    var files: [(URL, Date)] = []
+    for case let u as URL in e where u.pathExtension == "jsonl" {
+        if let d = try? u.resourceValues(forKeys: Set(keys)).contentModificationDate { files.append((u, d)) }
+    }
+    for (u, _) in files.sorted(by: { $0.1 > $1.1 }).prefix(10) {
+        guard let h = try? FileHandle(forReadingFrom: u) else { continue }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > 2_000_000 ? size - 2_000_000 : 0)  // the latest event is near the end
+        let text = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self)
+        try? h.close()
+        for line in text.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
+            guard let j = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
+                  let rl = findKey("rate_limits", in: j) as? [String: Any] else { continue }
+            let at = parseDate((j as? [String: Any])?["timestamp"]) ?? Date()
+            var limits: [Limit] = []
+            for k in ["primary", "secondary"] {
+                guard let w = rl[k] as? [String: Any], let p = w["used_percent"] as? Double else { continue }
+                let label = (w["window_minutes"] as? Double ?? 0) <= 360 ? "5h" : "Week"  // 300 min vs 10080 min
+                var reset = (w["resets_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
+                    ?? (w["resets_in_seconds"] as? Double).map { at.addingTimeInterval($0) }
+                var pct = p
+                if let r = reset, r <= Date() { pct = 0; reset = nil }  // that window has rolled over since
+                limits.append(Limit(label: label, percent: pct, resets: reset))
+            }
+            if !limits.isEmpty { return Usage(limits: limits, asOf: at) }
+        }
+    }
+    return nil
+}
+
 func apiGet(_ path: String, _ token: String, _ done: @escaping ([String: Any]?, Int) -> Void) {
     var r = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/" + path)!)
     r.timeoutInterval = 15
@@ -180,6 +234,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         menu.delegate = self
+        menu.autoenablesItems = false  // the codex row has no action but should not look greyed out
         item.menu = menu
         refresh()
         registerHotKey()
@@ -204,6 +259,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ m: NSMenu) {
         menuOpen = true
         refresh()
+        fetchCodex()
         if Date().timeIntervalSince(lastFetch) > 3600 { fetchAll() }
     }
 
@@ -212,6 +268,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Checks each account at most hourly. `force` (the Refresh usage item) ignores the 429 back-off.
     func fetchAll(force: Bool = false) {
         lastFetch = Date()
+        fetchCodex()
         for a in listAccounts() {
             if !force, let b = backoff[a], b.until > Date() { continue }
             DispatchQueue.global().async {
@@ -249,6 +306,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.store(a, Usage(error: "rate limited"))
             }
         }
+    }
+
+    func fetchCodex() {
+        guard FileManager.default.fileExists(atPath: codexSessions.path) else { return }
+        DispatchQueue.global().async { self.store(codexKey, readCodex() ?? Usage(error: "no data")) }
     }
 
     func store(_ a: String, _ u: Usage) {
@@ -307,6 +369,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(mi)
             rows[a] = mi
         }
+        if FileManager.default.fileExists(atPath: codexSessions.path) {
+            let cx = NSMenuItem(title: codexKey, action: nil, keyEquivalent: "")
+            menu.addItem(cx)
+            rows[codexKey] = cx
+        }
         menu.addItem(.separator())
         let best = NSMenuItem(title: "", action: #selector(pick(_:)), keyEquivalent: "0")
         best.target = self
@@ -331,7 +398,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let active = readActive()
         let mono = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         let monoBold = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        let accounts = listAccounts().filter { rows[$0] != nil }
+        let accounts = (listAccounts() + [codexKey]).filter { rows[$0] != nil }
         // Columns: the 5-hour session and the weekly limit.
         let cols = ["5h", "Week"]
         func cell(_ l: Limit?) -> String {
@@ -390,6 +457,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if u.stale {
                     row.append(NSAttributedString(string: " · stale", attributes: [.font: mono,
                         .foregroundColor: NSColor.tertiaryLabelColor]))
+                } else if let at = u.asOf, Date().timeIntervalSince(at) > 3600 {
+                    row.append(NSAttributedString(string: " · " + fmtDur(Date().timeIntervalSince(at)) + " ago",
+                                                  attributes: [.font: mono, .foregroundColor: NSColor.tertiaryLabelColor]))
                 }
             } else {
                 let span = colW.reduce(0, +) + 3 * (colW.count - 1)
@@ -401,7 +471,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     .foregroundColor: (tickets(a) ?? 0) > 0 ? NSColor.systemGreen : NSColor.secondaryLabelColor]))
             }
             mi.attributedTitle = row
-            mi.state = a == active ? .on : .off
+            mi.state = a == active && a != codexKey ? .on : .off
         }
         if let best = bestItem {
             if let f = freest(), let s = usage[f]?.session {
