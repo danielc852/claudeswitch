@@ -293,7 +293,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             head.append(NSAttributedString(string: pad(c, colW[i]),
                                            attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
         }
-        head.append(NSAttributedString(string: "🎟", attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
+        // Ticket symbol in the header's grey (an emoji can't take a colour; an SF Symbol can).
+        let cfg = NSImage.SymbolConfiguration(pointSize: monoBold.pointSize, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor]))
+        if let img = NSImage(systemSymbolName: "ticket", accessibilityDescription: "Limit resets")?.withSymbolConfiguration(cfg) {
+            let att = NSTextAttachment()
+            att.image = img
+            att.bounds = CGRect(x: 0, y: (monoBold.capHeight - img.size.height) / 2, width: img.size.width, height: img.size.height)
+            head.append(NSAttributedString(attachment: att))
+        } else {
+            head.append(NSAttributedString(string: "Reset", attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
+        }
         tableHeader?.attributedTitle = head
 
         for a in accounts {
