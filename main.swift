@@ -102,10 +102,10 @@ func apiGet(_ path: String, _ token: String, _ done: @escaping ([String: Any]?, 
     }.resume()
 }
 
-// Compact duration: 23m, 2h40m, 5d.
+// Compact duration: 23m, 2h40m, 1d10h.
 func fmtDur(_ secs: TimeInterval) -> String {
     let t = Int(max(secs, 0)), h = t / 3600, m = t % 3600 / 60
-    return h >= 48 ? "\(h / 24)d" : h > 0 ? "\(h)h\(String(format: "%02d", m))m" : "\(max(m, 1))m"
+    return h >= 24 ? "\(h / 24)d\(h % 24)h" : h > 0 ? "\(h)h\(String(format: "%02d", m))m" : "\(max(m, 1))m"
 }
 
 func fmtPct(_ p: Double) -> String { "\(Int(p.rounded()))%" }
