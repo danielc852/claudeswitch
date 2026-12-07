@@ -58,6 +58,8 @@ struct Limit { let label: String; let percent: Double; let resets: Date? }
 struct Usage {
     var limits: [Limit] = []
     var error: String?
+    var tickets: Int?        // usable limit resets; nil = the server would not say from here
+    var ticketEnds: Date?    // earliest expiry among them
     var session: Double? { limits.first { $0.label == "5h" }?.percent }
     var week: Double? { limits.first { $0.label == "Week" }?.percent }
 }
@@ -89,6 +91,21 @@ func parseLimits(_ j: [String: Any]) -> [Limit] {
             guard let o = j[k] as? [String: Any], let p = o["utilization"] as? Double else { return nil }
             return Limit(label: label, percent: p, resets: parseDate(o["resets_at"]))
         }
+}
+
+// Limit resets ("Reset for free" on claude.ai) come in the usage reply's code-named cedar_ember field,
+// asked for with ?cedar_ember=1, the way Claude Code checks. Read-only: using one is a separate request.
+func parseTickets(_ j: [String: Any]) -> (Int?, Date?) {
+    guard let c = j["cedar_ember"] as? [String: Any] else { return (nil, nil) }
+    let usable = ((c["grants"] as? [[String: Any]]) ?? []).filter {
+        ($0["resets_left"] as? Int ?? 0) > 0 && !($0["paused"] as? Bool ?? false)
+    }
+    if usable.isEmpty {
+        // "surface": the server does not show resets to this kind of client, so "none" would be a guess.
+        let hidden = (c["eligible"] as? Bool) == false && ["surface", "unavailable"].contains(c["ineligible_reason"] as? String ?? "")
+        return (hidden ? nil : 0, nil)
+    }
+    return (usable.reduce(0) { $0 + ($1["resets_left"] as? Int ?? 0) }, usable.compactMap { parseDate($0["ends_at"]) }.min())
 }
 
 func apiGet(_ path: String, _ token: String, _ done: @escaping ([String: Any]?, Int) -> Void) {
@@ -170,9 +187,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let expires, expires < Date() {
                     return self.store(a, Usage(error: "login stale — start claude on this account to refresh"))
                 }
-                apiGet("usage", token) { j, code in
+                apiGet("usage?cedar_ember=1&skip_spend=1", token) { j, code in
                     if let j, code == 200 {
-                        self.store(a, Usage(limits: parseLimits(j)))
+                        let (n, ends) = parseTickets(j)
+                        self.store(a, Usage(limits: parseLimits(j), tickets: n, ticketEnds: ends))
                     } else {
                         self.store(a, Usage(error: code == 401 ? "login stale — start claude on this account to refresh"
                                                 : "usage unavailable (HTTP \(code))"))
@@ -262,6 +280,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for a in accounts {
             for (i, c) in cols.enumerated() { colW[i] = max(colW[i], cell(usage[a]?.limits.first { $0.label == c }).count) }
         }
+        // Reset-ticket cell: "1 (5d2h)" = one reset, expires in 5d2h; "0" = none; "n/a" = server won't say here.
+        func ticketCell(_ u: Usage) -> String {
+            guard let n = u.tickets else { return "n/a" }
+            return n == 0 ? "0" : "\(n)" + (u.ticketEnds.map { " (" + fmtDur($0.timeIntervalSinceNow) + ")" } ?? "")
+        }
         func pad(_ t: String, _ w: Int) -> String { t.padding(toLength: w + 3, withPad: " ", startingAt: 0) }
 
         let head = NSMutableAttributedString(string: pad("Account", nameW - 3),
@@ -270,6 +293,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             head.append(NSAttributedString(string: pad(c, colW[i]),
                                            attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
         }
+        head.append(NSAttributedString(string: "Reset", attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
         tableHeader?.attributedTitle = head
 
         for a in accounts {
@@ -283,6 +307,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     row.append(NSAttributedString(string: pad(cell(l), colW[i]),
                                                   attributes: [.font: mono, .foregroundColor: color(l?.percent)]))
                 }
+                row.append(NSAttributedString(string: ticketCell(u), attributes: [.font: mono,
+                    .foregroundColor: (u.tickets ?? 0) > 0 ? NSColor.systemGreen : NSColor.secondaryLabelColor]))
             } else {
                 row.append(NSAttributedString(string: u?.error ?? "loading…",
                                               attributes: [.font: mono, .foregroundColor: NSColor.secondaryLabelColor]))
@@ -301,7 +327,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let s = usage[active]?.session
-        let label = "✳︎ \(active)" + (s.map { " " + fmtPct($0) } ?? "")
+        let anyTicket = usage.values.contains { ($0.tickets ?? 0) > 0 }
+        let label = "✳︎ \(active)" + (s.map { " " + fmtPct($0) } ?? "") + (anyTicket ? " 🎟" : "")
         item.button?.attributedTitle = NSAttributedString(string: label, attributes: [.foregroundColor: color(s)])
     }
 

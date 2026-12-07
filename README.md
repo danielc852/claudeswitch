@@ -51,13 +51,15 @@ The menu shows each account's plan usage, the same numbers as `/usage` in Claude
 
 ```
 ✳︎ side 95%
-     Account  5h          Week
-     main     18% 2h40m   17% 1d10h
-     work   100% 10m    17% 6d2h
-  ✓  side   95% 23m     16% 5d1h
+     Account  5h          Week        Reset
+     main     18% 2h40m   17% 1d10h   n/a
+     work   100% 10m    17% 6d2h    n/a
+  ✓  side   95% 23m     16% 5d1h    n/a
 ```
 
-Each cell is the % used and the time until that quota resets. A cell turns orange from 70% and red from 90%. `0` switches to the account with the most room left, and `r` refreshes now. Usage also refreshes every 5 minutes, when the menu opens, and right after a quota resets.
+**Reset** is the account's limit resets (the free "Reset for free" grants on claude.ai): `1 (5d2h)` means one reset that expires in 5d2h, shown in green, and the menu bar title gets a 🎟. `0` means none. `n/a` means the server won't say from here (reason `surface`); check claude.ai → Settings → Usage instead. ClaudeSwitch only reads this. To use a reset, go to claude.ai, because Claude Code can't use one.
+
+Each 5h/Week cell is the % used and the time until that quota resets. A cell turns orange from 70% and red from 90%. `0` switches to the account with the most room left, and `r` refreshes now. Usage also refreshes every 5 minutes, when the menu opens, and right after a quota resets.
 
 The app reads each account's login from the Keychain with `/usr/bin/security`, so no prompt appears, and calls `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API and may change. The app never renews a login, so an account you haven't used for a few hours shows "login stale" until you start `claude` on it.
 
