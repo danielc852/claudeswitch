@@ -370,6 +370,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             rows[a] = mi
         }
         if FileManager.default.fileExists(atPath: codexSessions.path) {
+            menu.addItem(.separator())
+            let ch = NSMenuItem(title: "Codex", action: nil, keyEquivalent: "")
+            ch.isEnabled = false
+            menu.addItem(ch)
             let cx = NSMenuItem(title: codexKey, action: nil, keyEquivalent: "")
             menu.addItem(cx)
             rows[codexKey] = cx
