@@ -246,7 +246,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.usage[a] = prev
                 self.updateRows()
             } else {
-                self.store(a, Usage(error: "rate limited · \(fmtDur(wait))"))
+                self.store(a, Usage(error: "rate limited"))
             }
         }
     }
