@@ -69,7 +69,7 @@ The app takes one off whenever it sees a ticket used: 5h, Week or Fable usage fa
 
 Each 5h/Week cell is the % used and the time until that quota resets. A cell turns orange from 70% and red from 90%. `0` switches to the account with the most room left, and `r` refreshes now. Usage also refreshes every hour (including when you open the menu, if the last check is over an hour old) and right after a quota resets. If the server answers HTTP 429 (too many requests), the row keeps its last numbers marked `· stale` and the app waits before asking that account again: 1 hour, then doubling up to 4 hours. `r` skips the wait.
 
-The app reads each account's login from the Keychain with `/usr/bin/security`, so no prompt appears, and calls `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API and may change. The app never renews a login, so an account you haven't used for a few hours shows "login stale" until you start `claude` on it.
+The app reads each account's login from the Keychain with `/usr/bin/security`, so no prompt appears, and calls `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API and may change. The app never renews a login, so an account you haven't used for a few hours shows "login expired" until you start `claude` on it.
 
 If the app was quit, reopen it from Spotlight (⌘Space → ClaudeSwitch) or just run `cs`.
 

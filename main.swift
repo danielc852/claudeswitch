@@ -217,10 +217,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.global().async {
                 let (token, expires) = readToken(a)
                 guard let token else {
-                    return self.store(a, Usage(error: "not logged in — cs \(a) && claude, then /login"))
+                    return self.store(a, Usage(error: "not logged in"))
                 }
                 if let expires, expires < Date() {
-                    return self.store(a, Usage(error: "login stale — start claude on this account to refresh"))
+                    return self.store(a, Usage(error: "login expired"))
                 }
                 apiGet("usage?cedar_ember=1&skip_spend=1", token) { j, code in
                     if code == 429 { return self.rateLimited(a) }
@@ -229,8 +229,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let (n, ends) = parseTickets(j)
                         self.store(a, Usage(limits: parseLimits(j), tickets: n, ticketEnds: ends))
                     } else {
-                        self.store(a, Usage(error: code == 401 ? "login stale — start claude on this account to refresh"
-                                                : "usage unavailable (HTTP \(code))"))
+                        self.store(a, Usage(error: code == 401 ? "login expired" : "error \(code)"))
                     }
                 }
             }
@@ -247,7 +246,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.usage[a] = prev
                 self.updateRows()
             } else {
-                self.store(a, Usage(error: "rate limited (HTTP 429) — retry in \(fmtDur(wait))"))
+                self.store(a, Usage(error: "rate limited · \(fmtDur(wait))"))
             }
         }
     }
