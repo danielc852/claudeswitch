@@ -52,9 +52,9 @@ The menu shows each account's plan usage, the same numbers as `/usage` in Claude
 ```
 ✳︎ side 95%
      Account  5h          Week
-     main     18% 2h40m   17% 1d
-     work   100% 10m    17% 6d
-  ✓  side   95% 23m     16% 5d
+     main     18% 2h40m   17% 1d10h
+     work   100% 10m    17% 6d2h
+  ✓  side   95% 23m     16% 5d1h
 ```
 
 Each cell is the % used and the time until that quota resets. A cell turns orange from 70% and red from 90%. `0` switches to the account with the most room left, and `r` refreshes now. Usage also refreshes every 5 minutes, when the menu opens, and right after a quota resets.
