@@ -4,6 +4,24 @@ import CryptoKit
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 let activeFile = home.appendingPathComponent(".claude_active")
+let ticketsFile = home.appendingPathComponent(".claude_tickets")
+
+// Ticket counts you keep yourself, one "<account> <count>" per line (the server doesn't show them to Claude Code).
+// The app takes one off each time it sees a reset being used.
+func readTickets() -> [String: Int] {
+    let text = (try? String(contentsOf: ticketsFile, encoding: .utf8)) ?? ""
+    var out: [String: Int] = [:]
+    for line in text.split(separator: "\n") {
+        let f = line.split(separator: " ")
+        if f.count == 2, let n = Int(f[1]) { out[String(f[0])] = n }
+    }
+    return out
+}
+
+func writeTickets(_ t: [String: Int]) {
+    let text = t.keys.sorted().map { "\($0) \(t[$0]!)" }.joined(separator: "\n") + "\n"
+    try? text.write(to: ticketsFile, atomically: true, encoding: .utf8)
+}
 
 // Accounts: "main" (~/.claude) plus every ~/.claude_<name> folder.
 func listAccounts() -> [String] {
@@ -60,7 +78,6 @@ struct Usage {
     var error: String?
     var tickets: Int?        // usable limit resets; nil = the server would not say from here
     var ticketEnds: Date?    // earliest expiry among them
-    var ticketUsed: (kind: String, at: Date)?  // a reset seen being used (see detectTicketUse)
     var session: Double? { limits.first { $0.label == "5h" }?.percent }
     var week: Double? { limits.first { $0.label == "Week" }?.percent }
 }
@@ -218,10 +235,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var u = u
             let prev = self.usage[a]
             if u.error == nil, let prev, !prev.limits.isEmpty,
-               let kind = detectTicketUse(prev: prev.limits, now: u.limits) {
-                u.ticketUsed = (kind, Date())
-            } else if let used = prev?.ticketUsed, Date().timeIntervalSince(used.at) < 24 * 3600 {
-                u.ticketUsed = used  // keep showing it for a day
+               detectTicketUse(prev: prev.limits, now: u.limits) != nil {
+                var t = readTickets()
+                if let n = t[a], n > 0 { t[a] = n - 1; writeTickets(t) }
             }
             // A failed fetch keeps the last good numbers to compare against next time.
             if u.error != nil, let prev, prev.error == nil { u.limits = prev.limits }
@@ -308,13 +324,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for (i, c) in cols.enumerated() { colW[i] = max(colW[i], cell(usage[a]?.limits.first { $0.label == c }).count) }
         }
         // Reset-ticket cell: "1 (5d2h)" = one reset, expires in 5d2h; "0" = none; "n/a" = server won't say here.
-        func ticketCell(_ u: Usage) -> String {
-            if (u.tickets ?? 0) == 0, let used = u.ticketUsed {
-                return "used \(used.kind) ✓ " + fmtDur(Date().timeIntervalSince(used.at)) + " ago"
-            }
-            guard let n = u.tickets else { return "n/a" }
-            return n == 0 ? "0" : "\(n)" + (u.ticketEnds.map { " (" + fmtDur($0.timeIntervalSinceNow) + ")" } ?? "")
-        }
+        // The server's count when it shows one, otherwise the count kept in ~/.claude_tickets.
+        let kept = readTickets()
+        func tickets(_ a: String) -> Int? { usage[a]?.tickets ?? kept[a] }
+        func ticketCell(_ a: String) -> String { tickets(a).map { "\($0)" } ?? "–" }
         func pad(_ t: String, _ w: Int) -> String { t.padding(toLength: w + 3, withPad: " ", startingAt: 0) }
 
         let head = NSMutableAttributedString(string: pad("Account", nameW - 3),
@@ -347,9 +360,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     row.append(NSAttributedString(string: pad(cell(l), colW[i]),
                                                   attributes: [.font: mono, .foregroundColor: color(l?.percent)]))
                 }
-                row.append(NSAttributedString(string: ticketCell(u), attributes: [.font: mono,
-                    .foregroundColor: (u.tickets ?? 0) > 0 ? NSColor.systemGreen
-                        : u.ticketUsed != nil ? NSColor.systemBlue : NSColor.secondaryLabelColor]))
+                row.append(NSAttributedString(string: ticketCell(a), attributes: [.font: mono,
+                    .foregroundColor: (tickets(a) ?? 0) > 0 ? NSColor.systemGreen : NSColor.secondaryLabelColor]))
             } else {
                 row.append(NSAttributedString(string: u?.error ?? "loading…",
                                               attributes: [.font: mono, .foregroundColor: NSColor.secondaryLabelColor]))
@@ -368,7 +380,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let s = usage[active]?.session
-        let anyTicket = usage.values.contains { ($0.tickets ?? 0) > 0 }
+        let anyTicket = listAccounts().contains { (usage[$0]?.tickets ?? readTickets()[$0] ?? 0) > 0 }
         let label = "✳︎ \(active)" + (s.map { " " + fmtPct($0) } ?? "") + (anyTicket ? " 🎟" : "")
         item.button?.attributedTitle = NSAttributedString(string: label, attributes: [.foregroundColor: color(s)])
     }
