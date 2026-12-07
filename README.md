@@ -45,6 +45,22 @@ The menu and `cs` pick up new folders automatically; no rebuild needed. To remov
 - **Terminal:** `cs` shows the active account; `cs work` switches.
 - Check which account a session uses with `/status` inside Claude Code, or `claude auth status`.
 
+### Usage table
+
+The menu shows each account's plan usage, the same numbers as `/usage` in Claude Code:
+
+```
+✳︎ side 95%
+     Account  5h          Week
+     main     18% 2h40m   17% 1d
+     work   100% 10m    17% 6d
+  ✓  side   95% 23m     16% 5d
+```
+
+Each cell is the % used and the time until that quota resets. A cell turns orange from 70% and red from 90%. `0` switches to the account with the most room left, and `r` refreshes now. Usage also refreshes every 5 minutes, when the menu opens, and right after a quota resets.
+
+The app reads each account's login from the Keychain with `/usr/bin/security`, so no prompt appears, and calls `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API and may change. The app never renews a login, so an account you haven't used for a few hours shows "login stale" until you start `claude` on it.
+
 If the app was quit, reopen it from Spotlight (⌘Space → ClaudeSwitch) or just run `cs`.
 
 ## Notes

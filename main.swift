@@ -1,5 +1,6 @@
 import Cocoa
 import Carbon
+import CryptoKit
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 let activeFile = home.appendingPathComponent(".claude_active")
@@ -21,15 +22,119 @@ func readActive() -> String {
     return listAccounts().contains(s) ? s : "main"
 }
 
+func configDir(_ a: String) -> String { home.path + (a == "main" ? "/.claude" : "/.claude_" + a) }
+
+// MARK: - Usage
+
+// Claude Code stores each config folder's login in the Keychain. The default folder uses
+// "Claude Code-credentials"; any other folder adds the first 8 hex chars of sha256(folder path).
+func keychainService(_ a: String) -> String {
+    if a == "main" { return "Claude Code-credentials" }
+    let hex = SHA256.hash(data: Data(configDir(a).utf8)).map { String(format: "%02x", $0) }.joined()
+    return "Claude Code-credentials-" + hex.prefix(8)
+}
+
+// Read via /usr/bin/security: Claude Code writes the item with that tool, so it is already trusted
+// and no Keychain prompt appears. Read-only: we never refresh a token, since that would sign Claude Code out.
+func readToken(_ a: String) -> (token: String?, expires: Date?) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+    p.arguments = ["find-generic-password", "-s", keychainService(a), "-w"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return (nil, nil) }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0,
+          let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let o = j["claudeAiOauth"] as? [String: Any],
+          let t = o["accessToken"] as? String else { return (nil, nil) }
+    return (t, (o["expiresAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
+}
+
+struct Limit { let label: String; let percent: Double; let resets: Date? }
+
+struct Usage {
+    var limits: [Limit] = []
+    var error: String?
+    var session: Double? { limits.first { $0.label == "5h" }?.percent }
+    var week: Double? { limits.first { $0.label == "Week" }?.percent }
+}
+
+func parseDate(_ v: Any?) -> Date? {
+    guard var s = v as? String else { return nil }
+    // Strip microseconds; ISO8601DateFormatter does not take 6 fractional digits reliably.
+    if let dot = s.firstIndex(of: "."), let tz = s[dot...].firstIndex(where: { $0 == "+" || $0 == "-" || $0 == "Z" }) {
+        s.removeSubrange(dot..<tz)
+    }
+    return ISO8601DateFormatter().date(from: s)
+}
+
+// /api/oauth/usage is the undocumented endpoint behind Claude Code's /usage. Prefer its "limits"
+// list (includes per-model weekly limits); fall back to the older five_hour / seven_day fields.
+func parseLimits(_ j: [String: Any]) -> [Limit] {
+    if let ls = j["limits"] as? [[String: Any]], !ls.isEmpty {
+        return ls.compactMap { l in
+            guard let pct = (l["percent_precise"] as? Double) ?? (l["percent"] as? Double) else { return nil }
+            let kind = l["kind"] as? String ?? "?"
+            var label = kind == "session" ? "5h" : kind == "weekly_all" ? "Week" : kind
+            if let sc = l["scope"] as? [String: Any], let m = sc["model"] as? [String: Any],
+               let n = m["display_name"] as? String { label = n }
+            return Limit(label: label, percent: pct, resets: parseDate(l["resets_at"]))
+        }
+    }
+    return [("five_hour", "5h"), ("seven_day", "Week"), ("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet")]
+        .compactMap { k, label in
+            guard let o = j[k] as? [String: Any], let p = o["utilization"] as? Double else { return nil }
+            return Limit(label: label, percent: p, resets: parseDate(o["resets_at"]))
+        }
+}
+
+func apiGet(_ path: String, _ token: String, _ done: @escaping ([String: Any]?, Int) -> Void) {
+    var r = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/" + path)!)
+    r.timeoutInterval = 15
+    r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+    r.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+    URLSession.shared.dataTask(with: r) { d, resp, _ in
+        done(d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] },
+             (resp as? HTTPURLResponse)?.statusCode ?? 0)
+    }.resume()
+}
+
+// Compact duration: 23m, 2h40m, 5d.
+func fmtDur(_ secs: TimeInterval) -> String {
+    let t = Int(max(secs, 0)), h = t / 3600, m = t % 3600 / 60
+    return h >= 48 ? "\(h / 24)d" : h > 0 ? "\(h)h\(String(format: "%02d", m))m" : "\(max(m, 1))m"
+}
+
+func fmtPct(_ p: Double) -> String { "\(Int(p.rounded()))%" }
+
+func color(_ p: Double?) -> NSColor {
+    guard let p else { return .labelColor }
+    return p >= 90 ? .systemRed : p >= 70 ? .systemOrange : .labelColor
+}
+
+// MARK: - App
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
+    var usage: [String: Usage] = [:]
+    var rows: [String: NSMenuItem] = [:]
+    var tableHeader: NSMenuItem?
+    var bestItem: NSMenuItem?
+    var menuOpen = false
+    var lastFetch = Date.distantPast
+    var resetTimer: Timer?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         menu.delegate = self
         item.menu = menu
         refresh()
         registerHotKey()
+        fetchAll()
+        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.fetchAll() }
     }
 
     // Global shortcut ⌃⌥C pops the menu open from any app (Carbon hot keys need no Accessibility permission).
@@ -46,31 +151,165 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // Rebuild each time the menu opens, so a `cs` change in Terminal shows up too.
-    func menuWillOpen(_ m: NSMenu) { refresh() }
+    func menuWillOpen(_ m: NSMenu) {
+        menuOpen = true
+        refresh()
+        if Date().timeIntervalSince(lastFetch) > 60 { fetchAll() }
+    }
+
+    func menuDidClose(_ m: NSMenu) { menuOpen = false }
+
+    func fetchAll() {
+        lastFetch = Date()
+        for a in listAccounts() {
+            DispatchQueue.global().async {
+                let (token, expires) = readToken(a)
+                guard let token else {
+                    return self.store(a, Usage(error: "not logged in — cs \(a) && claude, then /login"))
+                }
+                if let expires, expires < Date() {
+                    return self.store(a, Usage(error: "login stale — start claude on this account to refresh"))
+                }
+                apiGet("usage", token) { j, code in
+                    if let j, code == 200 {
+                        self.store(a, Usage(limits: parseLimits(j)))
+                    } else {
+                        self.store(a, Usage(error: code == 401 ? "login stale — start claude on this account to refresh"
+                                                : "usage unavailable (HTTP \(code))"))
+                    }
+                }
+            }
+        }
+    }
+
+    func store(_ a: String, _ u: Usage) {
+        DispatchQueue.main.async { self.usage[a] = u; self.updateRows(); self.scheduleResetCheck() }
+    }
+
+    // Re-check usage just after the next quota reset on any account, so a freed-up account shows at once.
+    func scheduleResetCheck() {
+        let next = usage.values.flatMap { $0.limits.compactMap { $0.resets } }.filter { $0 > Date() }.min()
+        guard let next else { return }
+        let when = next.addingTimeInterval(30)
+        if let t = resetTimer, t.isValid, t.fireDate <= when { return }
+        resetTimer?.invalidate()
+        resetTimer = Timer.scheduledTimer(withTimeInterval: when.timeIntervalSinceNow, repeats: false) { [weak self] _ in
+            self?.resetTimer = nil
+            self?.fetchAll()
+        }
+    }
+
+    // Account with the most room: lowest session %, then lowest weekly %.
+    func freest() -> String? {
+        usage.filter { $0.value.error == nil && $0.value.session != nil && listAccounts().contains($0.key) }
+            .min { ($0.value.session!, $0.value.week ?? 0) < ($1.value.session!, $1.value.week ?? 0) }?.key
+    }
 
     func refresh() {
         let active = readActive()
-        item.button?.title = "✳︎ \(active)"
         menu.removeAllItems()
+        rows = [:]
         let header = NSMenuItem(title: "Claude Code 帳戶  (⌃⌥C)", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+        let th = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        th.isEnabled = false
+        menu.addItem(th)
+        tableHeader = th
         for (i, a) in listAccounts().enumerated() {
             let mi = NSMenuItem(title: a, action: #selector(pick(_:)), keyEquivalent: i < 9 ? "\(i + 1)" : "")
             mi.target = self
+            mi.representedObject = a
             mi.keyEquivalentModifierMask = []  // while the menu is open, just press 1 / 2 / 3
             mi.state = a == active ? .on : .off
             menu.addItem(mi)
+            rows[a] = mi
         }
+        menu.addItem(.separator())
+        let best = NSMenuItem(title: "", action: #selector(pick(_:)), keyEquivalent: "0")
+        best.target = self
+        best.keyEquivalentModifierMask = []
+        menu.addItem(best)
+        bestItem = best
+        let reload = NSMenuItem(title: "Refresh usage", action: #selector(reloadUsage), keyEquivalent: "r")
+        reload.target = self
+        reload.keyEquivalentModifierMask = []
+        menu.addItem(reload)
         menu.addItem(.separator())
         let note = NSMenuItem(title: "轉完要開新 claude session 先生效", action: nil, keyEquivalent: "")
         note.isEnabled = false
         menu.addItem(note)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        updateRows()
     }
 
+    // Fill in usage on the existing items, so results arriving while the menu is open show up live.
+    // Laid out as a monospaced table: one row per account, % used + time to reset for 5h and Week.
+    func updateRows() {
+        let active = readActive()
+        let mono = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let monoBold = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        let accounts = listAccounts().filter { rows[$0] != nil }
+        // Columns: the 5-hour session and the weekly limit.
+        let cols = ["5h", "Week"]
+        func cell(_ l: Limit?) -> String {
+            guard let l else { return "—" }
+            let reset = l.resets.map { $0 <= Date() ? " now" : " " + fmtDur($0.timeIntervalSinceNow) } ?? ""
+            return fmtPct(l.percent) + reset
+        }
+        let nameW = max(7, accounts.map(\.count).max() ?? 0) + 2
+        var colW = cols.map { $0.count }
+        for a in accounts {
+            for (i, c) in cols.enumerated() { colW[i] = max(colW[i], cell(usage[a]?.limits.first { $0.label == c }).count) }
+        }
+        func pad(_ t: String, _ w: Int) -> String { t.padding(toLength: w + 3, withPad: " ", startingAt: 0) }
+
+        let head = NSMutableAttributedString(string: pad("Account", nameW - 3),
+                                             attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor])
+        for (i, c) in cols.enumerated() {
+            head.append(NSAttributedString(string: pad(c, colW[i]),
+                                           attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        tableHeader?.attributedTitle = head
+
+        for a in accounts {
+            guard let mi = rows[a] else { continue }
+            let u = usage[a]
+            let row = NSMutableAttributedString(string: pad(a, nameW - 3),
+                                                attributes: [.font: a == active ? monoBold : mono])
+            if let u, u.error == nil {
+                for (i, c) in cols.enumerated() {
+                    let l = u.limits.first { $0.label == c }
+                    row.append(NSAttributedString(string: pad(cell(l), colW[i]),
+                                                  attributes: [.font: mono, .foregroundColor: color(l?.percent)]))
+                }
+            } else {
+                row.append(NSAttributedString(string: u?.error ?? "loading…",
+                                              attributes: [.font: mono, .foregroundColor: NSColor.secondaryLabelColor]))
+            }
+            mi.attributedTitle = row
+            mi.state = a == active ? .on : .off
+        }
+        if let best = bestItem {
+            if let f = freest(), let s = usage[f]?.session {
+                best.title = f == active ? "Already on the freest account (\(fmtPct(s)))" : "Switch to freest: \(f) (5h \(fmtPct(s)))"
+                best.representedObject = f
+                best.isEnabled = f != active
+            } else {
+                best.title = "Switch to freest: checking…"
+                best.isEnabled = false
+            }
+        }
+        let s = usage[active]?.session
+        let label = "✳︎ \(active)" + (s.map { " " + fmtPct($0) } ?? "")
+        item.button?.attributedTitle = NSAttributedString(string: label, attributes: [.foregroundColor: color(s)])
+    }
+
+    @objc func reloadUsage() { fetchAll() }
+
     @objc func pick(_ sender: NSMenuItem) {
-        try? (sender.title + "\n").write(to: activeFile, atomically: true, encoding: .utf8)
+        guard let a = sender.representedObject as? String else { return }
+        try? (a + "\n").write(to: activeFile, atomically: true, encoding: .utf8)
         refresh()
     }
 }
