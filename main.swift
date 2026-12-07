@@ -293,7 +293,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             head.append(NSAttributedString(string: pad(c, colW[i]),
                                            attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
         }
-        head.append(NSAttributedString(string: "Reset", attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
+        head.append(NSAttributedString(string: "🎟", attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor]))
         tableHeader?.attributedTitle = head
 
         for a in accounts {
