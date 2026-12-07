@@ -57,7 +57,7 @@ The menu shows each account's plan usage, the same numbers as `/usage` in Claude
   ✓  side   95% 23m     16% 5d1h    n/a
 ```
 
-**🎟** is the account's limit resets (the free "Reset for free" grants on claude.ai): `1 (5d2h)` means one reset that expires in 5d2h, shown in green, and the menu bar title gets a 🎟. `0` means none. `n/a` means the server won't say from here (reason `surface`); check claude.ai → Settings → Usage instead. ClaudeSwitch only reads this. To use a reset, go to claude.ai, because Claude Code can't use one.
+**🎟** is the account's limit resets (the free "Reset for free" grants on claude.ai): `1 (5d2h)` means one reset that expires in 5d2h, shown in green, and the menu bar title gets a 🎟. `used 5h ✓ 2h ago` (blue) means a reset was used on that account in the last day: its 5h, Week or Fable usage fell by 10 points or more while that limit's scheduled reset was still ahead. A drop at the scheduled time is the normal reset and isn't counted. The app only notices this while it is running. `0` means none. `n/a` means the server won't say from here (reason `surface`); check claude.ai → Settings → Usage instead. ClaudeSwitch only reads this. To use a reset, go to claude.ai, because Claude Code can't use one.
 
 Each 5h/Week cell is the % used and the time until that quota resets. A cell turns orange from 70% and red from 90%. `0` switches to the account with the most room left, and `r` refreshes now. Usage also refreshes every 5 minutes, when the menu opens, and right after a quota resets.
 

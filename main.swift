@@ -60,6 +60,7 @@ struct Usage {
     var error: String?
     var tickets: Int?        // usable limit resets; nil = the server would not say from here
     var ticketEnds: Date?    // earliest expiry among them
+    var ticketUsed: (kind: String, at: Date)?  // a reset seen being used (see detectTicketUse)
     var session: Double? { limits.first { $0.label == "5h" }?.percent }
     var week: Double? { limits.first { $0.label == "Week" }?.percent }
 }
@@ -106,6 +107,18 @@ func parseTickets(_ j: [String: Any]) -> (Int?, Date?) {
         return (hidden ? nil : 0, nil)
     }
     return (usable.reduce(0) { $0 + ($1["resets_left"] as? Int ?? 0) }, usable.compactMap { parseDate($0["ends_at"]) }.min())
+}
+
+// A limit reset shows up as usage falling sharply while that limit's scheduled reset is still ahead.
+// A drop at or after the scheduled time is just the normal reset. Returns the most specific limit that fell
+// (a Fable reset also refills 5h, so a model limit wins over Week, and Week over 5h).
+func detectTicketUse(prev: [Limit], now new: [Limit], at t: Date = Date()) -> String? {
+    let fell = new.compactMap { n -> String? in
+        guard let p = prev.first(where: { $0.label == n.label }), let due = p.resets,
+              due.timeIntervalSince(t) > 60, p.percent - n.percent >= 10 else { return nil }
+        return n.label
+    }
+    return fell.first { $0 != "5h" && $0 != "Week" } ?? fell.first { $0 == "Week" } ?? fell.first
 }
 
 func apiGet(_ path: String, _ token: String, _ done: @escaping ([String: Any]?, Int) -> Void) {
@@ -201,7 +214,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func store(_ a: String, _ u: Usage) {
-        DispatchQueue.main.async { self.usage[a] = u; self.updateRows(); self.scheduleResetCheck() }
+        DispatchQueue.main.async {
+            var u = u
+            let prev = self.usage[a]
+            if u.error == nil, let prev, !prev.limits.isEmpty,
+               let kind = detectTicketUse(prev: prev.limits, now: u.limits) {
+                u.ticketUsed = (kind, Date())
+            } else if let used = prev?.ticketUsed, Date().timeIntervalSince(used.at) < 24 * 3600 {
+                u.ticketUsed = used  // keep showing it for a day
+            }
+            // A failed fetch keeps the last good numbers to compare against next time.
+            if u.error != nil, let prev, prev.error == nil { u.limits = prev.limits }
+            self.usage[a] = u
+            self.updateRows()
+            self.scheduleResetCheck()
+        }
     }
 
     // Re-check usage just after the next quota reset on any account, so a freed-up account shows at once.
@@ -282,6 +309,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Reset-ticket cell: "1 (5d2h)" = one reset, expires in 5d2h; "0" = none; "n/a" = server won't say here.
         func ticketCell(_ u: Usage) -> String {
+            if (u.tickets ?? 0) == 0, let used = u.ticketUsed {
+                return "used \(used.kind) ✓ " + fmtDur(Date().timeIntervalSince(used.at)) + " ago"
+            }
             guard let n = u.tickets else { return "n/a" }
             return n == 0 ? "0" : "\(n)" + (u.ticketEnds.map { " (" + fmtDur($0.timeIntervalSinceNow) + ")" } ?? "")
         }
@@ -318,7 +348,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                   attributes: [.font: mono, .foregroundColor: color(l?.percent)]))
                 }
                 row.append(NSAttributedString(string: ticketCell(u), attributes: [.font: mono,
-                    .foregroundColor: (u.tickets ?? 0) > 0 ? NSColor.systemGreen : NSColor.secondaryLabelColor]))
+                    .foregroundColor: (u.tickets ?? 0) > 0 ? NSColor.systemGreen
+                        : u.ticketUsed != nil ? NSColor.systemBlue : NSColor.secondaryLabelColor]))
             } else {
                 row.append(NSAttributedString(string: u?.error ?? "loading…",
                                               attributes: [.font: mono, .foregroundColor: NSColor.secondaryLabelColor]))
