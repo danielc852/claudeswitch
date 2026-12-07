@@ -78,6 +78,7 @@ struct Usage {
     var error: String?
     var tickets: Int?        // usable limit resets; nil = the server would not say from here
     var ticketEnds: Date?    // earliest expiry among them
+    var stale = false        // rate limited (HTTP 429): these are the last good numbers
     var session: Double? { limits.first { $0.label == "5h" }?.percent }
     var week: Double? { limits.first { $0.label == "Week" }?.percent }
 }
@@ -173,6 +174,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var bestItem: NSMenuItem?
     var menuOpen = false
     var lastFetch = Date.distantPast
+    // After an HTTP 429, leave that account alone until `until`; the wait doubles on each repeat, up to 4h.
+    var backoff: [String: (until: Date, wait: TimeInterval)] = [:]
     var resetTimer: Timer?
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -181,7 +184,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         registerHotKey()
         fetchAll()
-        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.fetchAll() }
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.fetchAll() }
     }
 
     // Global shortcut ⌃⌥C pops the menu open from any app (Carbon hot keys need no Accessibility permission).
@@ -201,14 +204,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ m: NSMenu) {
         menuOpen = true
         refresh()
-        if Date().timeIntervalSince(lastFetch) > 60 { fetchAll() }
+        if Date().timeIntervalSince(lastFetch) > 3600 { fetchAll() }
     }
 
     func menuDidClose(_ m: NSMenu) { menuOpen = false }
 
-    func fetchAll() {
+    // Checks each account at most hourly. `force` (the Refresh usage item) ignores the 429 back-off.
+    func fetchAll(force: Bool = false) {
         lastFetch = Date()
         for a in listAccounts() {
+            if !force, let b = backoff[a], b.until > Date() { continue }
             DispatchQueue.global().async {
                 let (token, expires) = readToken(a)
                 guard let token else {
@@ -218,7 +223,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return self.store(a, Usage(error: "login stale — start claude on this account to refresh"))
                 }
                 apiGet("usage?cedar_ember=1&skip_spend=1", token) { j, code in
+                    if code == 429 { return self.rateLimited(a) }
                     if let j, code == 200 {
+                        DispatchQueue.main.async { self.backoff[a] = nil }
                         let (n, ends) = parseTickets(j)
                         self.store(a, Usage(limits: parseLimits(j), tickets: n, ticketEnds: ends))
                     } else {
@@ -226,6 +233,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                 : "usage unavailable (HTTP \(code))"))
                     }
                 }
+            }
+        }
+    }
+
+    // HTTP 429: keep showing the last good numbers, marked stale, and back off before asking again.
+    func rateLimited(_ a: String) {
+        DispatchQueue.main.async {
+            let wait = min((self.backoff[a]?.wait ?? 1800) * 2, 4 * 3600)
+            self.backoff[a] = (Date().addingTimeInterval(wait), wait)
+            if var prev = self.usage[a], !prev.limits.isEmpty, prev.error == nil {
+                prev.stale = true
+                self.usage[a] = prev
+                self.updateRows()
+            } else {
+                self.store(a, Usage(error: "rate limited (HTTP 429) — retry in \(fmtDur(wait))"))
             }
         }
     }
@@ -362,6 +384,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 row.append(NSAttributedString(string: ticketCell(a), attributes: [.font: mono,
                     .foregroundColor: (tickets(a) ?? 0) > 0 ? NSColor.systemGreen : NSColor.secondaryLabelColor]))
+                if u.stale {
+                    row.append(NSAttributedString(string: " · stale", attributes: [.font: mono,
+                        .foregroundColor: NSColor.tertiaryLabelColor]))
+                }
             } else {
                 row.append(NSAttributedString(string: u?.error ?? "loading…",
                                               attributes: [.font: mono, .foregroundColor: NSColor.secondaryLabelColor]))
@@ -385,7 +411,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.attributedTitle = NSAttributedString(string: label, attributes: [.foregroundColor: color(s)])
     }
 
-    @objc func reloadUsage() { fetchAll() }
+    @objc func reloadUsage() { fetchAll(force: true) }
 
     @objc func pick(_ sender: NSMenuItem) {
         guard let a = sender.representedObject as? String else { return }
