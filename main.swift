@@ -350,6 +350,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func tickets(_ a: String) -> Int? { usage[a]?.tickets ?? kept[a] }
         func ticketCell(_ a: String) -> String { tickets(a).map { "\($0)" } ?? "–" }
         func pad(_ t: String, _ w: Int) -> String { t.padding(toLength: w + 3, withPad: " ", startingAt: 0) }
+        // An error row spans the 5h and Week columns; widen Week if a message needs more room.
+        let errors = accounts.map { a in usage[a].map { $0.error } ?? "loading…" }.compactMap { $0 }
+        let spanW = (colW.reduce(0, +) + 3 * (colW.count - 1))
+        if let longest = errors.map(\.count).max(), longest > spanW { colW[colW.count - 1] += longest - spanW }
 
         let head = NSMutableAttributedString(string: pad("Account", nameW - 3),
                                              attributes: [.font: monoBold, .foregroundColor: NSColor.secondaryLabelColor])
@@ -388,8 +392,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .foregroundColor: NSColor.tertiaryLabelColor]))
                 }
             } else {
-                row.append(NSAttributedString(string: u?.error ?? "loading…",
+                let span = colW.reduce(0, +) + 3 * (colW.count - 1)
+                row.append(NSAttributedString(string: pad(u?.error ?? "loading…", span),
                                               attributes: [.font: mono, .foregroundColor: NSColor.secondaryLabelColor]))
+            }
+            if u == nil || u?.error != nil {  // the ticket count shows on every row, errors included
+                row.append(NSAttributedString(string: ticketCell(a), attributes: [.font: mono,
+                    .foregroundColor: (tickets(a) ?? 0) > 0 ? NSColor.systemGreen : NSColor.secondaryLabelColor]))
             }
             mi.attributedTitle = row
             mi.state = a == active ? .on : .off
