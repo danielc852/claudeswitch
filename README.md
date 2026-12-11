@@ -53,8 +53,8 @@ The menu shows each account's plan usage, the same numbers as `/usage` in Claude
 ✳︎ side 95%
      Account  5h          Week        🎟
      main     18% 2h40m   17% 1d10h   4
-     work   100% 10m    17% 6d2h    3
-  ✓  side   95% 23m     16% 5d1h    2
+     work     100% 10m    17% 6d2h    3
+  ✓  side     95% 23m     16% 5d1h    2
      codex    —           33% 2d23h   – · 3h20m ago
 ```
 
